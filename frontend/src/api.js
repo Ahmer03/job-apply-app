@@ -1,5 +1,25 @@
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
+// FastAPI sends `detail` as a string, or as a list of field errors for invalid input
+async function errorFromResponse(res, fallback) {
+  let detail
+  try {
+    detail = (await res.json())?.detail
+  } catch {
+    // ignore non-JSON error body
+  }
+  if (Array.isArray(detail)) {
+    detail = detail
+      .map((item) => {
+        const field = (item?.loc || []).filter((part) => part !== 'body').join('.')
+        const message = item?.msg || 'Invalid value'
+        return field ? `${field}: ${message}` : message
+      })
+      .join('; ')
+  }
+  return new Error(typeof detail === 'string' && detail ? detail : fallback)
+}
+
 async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: {
@@ -9,14 +29,7 @@ async function request(path, options = {}) {
     ...options,
   })
   if (!res.ok) {
-    let detail = `Request failed (${res.status})`
-    try {
-      const data = await res.json()
-      if (data?.detail) detail = data.detail
-    } catch {
-      // ignore non-JSON error body
-    }
-    throw new Error(detail)
+    throw await errorFromResponse(res, `Request failed (${res.status})`)
   }
   return res.json()
 }
@@ -51,14 +64,7 @@ export async function uploadAndParseCv(file) {
     body: formData,
   })
   if (!res.ok) {
-    let detail = `CV upload failed (${res.status})`
-    try {
-      const data = await res.json()
-      if (data?.detail) detail = data.detail
-    } catch {
-      // ignore non-JSON error body
-    }
-    throw new Error(detail)
+    throw await errorFromResponse(res, `CV upload failed (${res.status})`)
   }
   return res.json()
 }
@@ -70,7 +76,7 @@ export async function downloadPreviewPdf(company, date, cv) {
     body: JSON.stringify({ company, date, cv }),
   })
   if (!res.ok) {
-    throw new Error('Could not generate PDF preview.')
+    throw await errorFromResponse(res, 'Could not generate PDF preview.')
   }
   const blob = await res.blob()
   const disposition = res.headers.get('Content-Disposition') || ''
@@ -86,6 +92,13 @@ export async function downloadPreviewPdf(company, date, cv) {
   a.remove()
   URL.revokeObjectURL(url)
   return filename
+}
+
+export function checkCvPages(cv) {
+  return request('/api/check-pdf', {
+    method: 'POST',
+    body: JSON.stringify({ cv }),
+  })
 }
 
 export function getApplications() {

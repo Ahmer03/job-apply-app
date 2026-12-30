@@ -9,6 +9,7 @@ frontend/.env.*
 # Personal profile and local application history
 data/profile.json
 data/applications.json
+data/*.tmp
 
 # Generated CVs and other output files
 outputs/*

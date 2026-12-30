@@ -1,3 +1,5 @@
+const token = (name) => `rgb(var(--${name}) / <alpha-value>)`
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: 'class',
@@ -5,24 +7,19 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+        sans: ['"Schibsted Grotesk"', 'Segoe UI', 'system-ui', 'sans-serif'],
+        paper: ['Helvetica', 'Arial', 'sans-serif'], // matches the generated PDF
       },
+      // Values live in src/index.css, once per theme
       colors: {
-        brand: {
-          50: '#f0f5fa',
-          100: '#dce8f4',
-          200: '#bfd5ea',
-          300: '#92b8dc',
-          400: '#5f93c7',
-          500: '#3f74ab',
-          600: '#2f5b8e',
-          700: '#274a73',
-          800: '#233f60',
-          900: '#213650',
-        },
-      },
-      boxShadow: {
-        card: '0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.04)',
+        canvas: token('canvas'),
+        surface: token('surface'),
+        ink: token('ink'),
+        muted: token('muted'),
+        line: token('line'),
+        accent: { DEFAULT: token('accent'), ink: token('accent-ink') },
+        warn: token('warn'),
+        danger: token('danger'),
       },
     },
   },

@@ -25,6 +25,10 @@ from dotenv import load_dotenv
 BACKEND_DIR = Path(__file__).resolve().parent
 
 
+class DeliveryUncertainError(Exception):
+    """The connection broke mid-send, so the email may or may not have gone out."""
+
+
 def _reload_env() -> None:
     load_dotenv(BACKEND_DIR / ".env", override=True)
 
@@ -50,6 +54,15 @@ def get_email_status() -> dict[str, Any]:
         "user": user if configured else "",
         "from_name": from_name,
     }
+
+
+def _close_quietly(server: smtplib.SMTP | None) -> None:
+    if server is None:
+        return
+    try:
+        server.quit()
+    except Exception:
+        server.close()
 
 
 def send_application_email(
@@ -92,25 +105,42 @@ def send_application_email(
             filename=attachment_filename,
         )
 
+    server: smtplib.SMTP | None = None
     try:
         if status["port"] == 465:
-            with smtplib.SMTP_SSL(status["host"], status["port"], timeout=25) as server:
-                server.login(status["user"], password)
-                server.send_message(msg)
+            server = smtplib.SMTP_SSL(status["host"], status["port"], timeout=25)
         else:
-            with smtplib.SMTP(status["host"], status["port"], timeout=25) as server:
-                server.ehlo()
-                server.starttls()
-                server.ehlo()
-                server.login(status["user"], password)
-                server.send_message(msg)
+            server = smtplib.SMTP(status["host"], status["port"], timeout=25)
+            server.ehlo()
+            server.starttls()
+            server.ehlo()
+        server.login(status["user"], password)
     except smtplib.SMTPAuthenticationError as exc:
+        _close_quietly(server)
         raise RuntimeError(
             "SMTP login failed. If using Gmail, make sure 2-Step Verification is enabled "
             "and use a 16-character App Password in backend/.env (not your normal password)."
         ) from exc
     except Exception as exc:
+        _close_quietly(server)
         raise RuntimeError(f"Failed to send email via SMTP: {exc}") from exc
+
+    try:
+        server.send_message(msg)
+    except Exception as exc:
+        # SMTPException is itself an OSError, so check for a lost connection first
+        lost_connection = isinstance(exc, smtplib.SMTPServerDisconnected) or (
+            isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)
+        )
+        if lost_connection:
+            raise DeliveryUncertainError(
+                "The connection dropped while sending, so the email may already have been "
+                "delivered. Check your Sent folder before sending it again."
+            ) from exc
+        raise RuntimeError(f"Failed to send email via SMTP: {exc}") from exc
+    finally:
+        # A failure while saying goodbye must not make a sent email look unsent
+        _close_quietly(server)
 
     return {"sent": True, "to": recipient, "from": status["user"], "attachment": attachment_filename}
 

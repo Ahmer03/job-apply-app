@@ -2,37 +2,73 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer components {
-  .card {
-    @apply rounded-2xl border border-slate-200/80 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900;
+@layer base {
+  :root {
+    color-scheme: light;
+    --canvas: 243 244 245;
+    --surface: 255 255 255;
+    --ink: 22 25 29;
+    --muted: 90 97 106;
+    --line: 218 221 225;
+    --accent: 15 98 75;
+    --accent-ink: 255 255 255;
+    --warn: 140 78 6;
+    --danger: 176 42 42;
   }
 
+  :root.dark {
+    color-scheme: dark;
+    --canvas: 16 18 20;
+    --surface: 23 26 29;
+    --ink: 232 234 236;
+    --muted: 156 163 171;
+    --line: 50 55 61;
+    --accent: 112 199 166;
+    --accent-ink: 9 30 23;
+    --warn: 228 172 94;
+    --danger: 242 132 124;
+  }
+
+  body {
+    @apply bg-surface font-sans text-[15px] leading-normal text-ink antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    @apply font-semibold tracking-tight;
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-accent;
+  }
+}
+
+@layer components {
   .input {
-    @apply w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-sm text-slate-800 placeholder-slate-400 transition focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/15 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:border-brand-400 dark:focus:bg-slate-800;
+    @apply block w-full rounded border border-line bg-surface px-3 py-2 text-[15px] text-ink placeholder:text-muted/80 hover:border-muted/60 focus:border-accent focus:outline focus:outline-1 focus:outline-offset-0 focus:outline-accent;
+  }
+
+  .btn {
+    @apply inline-flex min-h-[2.5rem] items-center justify-center whitespace-nowrap rounded border border-line bg-surface px-4 text-sm font-medium text-ink transition-colors hover:border-muted disabled:cursor-not-allowed disabled:opacity-50;
   }
 
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500/30 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-brand-500 dark:hover:bg-brand-600;
+    @apply border-accent bg-accent text-accent-ink hover:border-accent hover:bg-accent/90;
   }
 
-  .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-300/50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700;
+  .link {
+    @apply font-medium text-accent underline decoration-accent/40 underline-offset-[3px] hover:decoration-accent disabled:opacity-50;
   }
 
-  .label {
-    @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400;
+  .quiet {
+    @apply text-sm text-muted underline-offset-[3px] hover:text-ink hover:underline;
   }
 }
 
-/* Subtle scrollbar */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.45);
-  border-radius: 9999px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }
