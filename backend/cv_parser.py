@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ai import _call_gemini, _call_openai, get_ai_status
+from ai import _call_gemini, _call_openai, describe_ai_error, get_ai_status
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -679,7 +679,7 @@ def _parse_cv_locally(raw_text: str, embedded_urls: list[str] | None = None) -> 
     return profile
 
 
-def _normalize_profile_dict(raw: dict[str, Any]) -> dict[str, Any]:
+def normalize_profile_dict(raw: dict[str, Any]) -> dict[str, Any]:
     """Ensure every expected key exists with clean types."""
     base = _empty_profile()
     for key in ("name", "title", "email", "phone", "location", "photo_url", "summary"):
@@ -818,7 +818,7 @@ async def parse_uploaded_cv(filename: str, content: bytes) -> dict[str, Any]:
             raw_json = await _call_gemini(system_prompt, user_prompt, status["model"])
         else:
             raw_json = await _call_openai(system_prompt, user_prompt, status["model"])
-        profile = _normalize_profile_dict(raw_json)
+        profile = normalize_profile_dict(raw_json)
         return {
             "filename": filename,
             "raw_text_length": len(raw_text),
@@ -837,7 +837,7 @@ async def parse_uploaded_cv(filename: str, content: bytes) -> dict[str, Any]:
             "profile": profile,
             "mode": "local",
             "notice": (
-                f"AI parsing failed ({exc.__class__.__name__}: {exc}). "
+                f"AI parsing failed: {describe_ai_error(exc)} "
                 f"Used local parser on '{filename}' instead — please review the extracted fields."
             ),
         }

@@ -11,6 +11,7 @@ engine that reorders existing profile items by keyword relevance.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import os
@@ -50,7 +51,7 @@ def get_ai_status() -> dict[str, Any]:
         return {
             "configured": True,
             "provider": "gemini",
-            "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
+            "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
         }
     if provider_pref == "openai" and openai_key:
         return {
@@ -62,7 +63,7 @@ def get_ai_status() -> dict[str, Any]:
         return {
             "configured": True,
             "provider": "gemini",
-            "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash",
+            "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite",
         }
     if openai_key:
         return {
@@ -105,6 +106,36 @@ TECH_TERMS = [
 ]
 
 
+# Terms that are also everyday English words. They only count when the context is technical.
+_LIST_BEFORE = r"(?:[,/;|(+&•]\s*|\b(?:and|or|with|in|using|of|like)\s+)"
+_LIST_AFTER = r"(?=\s*[,/;|)+&•])"
+_TECH_NOUN_AFTER = r"(?=\s+(?:developer|engineer|programming|language|services?|microservices|backend|framework|apis?)\b)"
+
+
+def _ambiguous_term_re(word: str, not_followed_by: str = "") -> str:
+    """Capitalised word that is alone on its line, in a list, or before a technical noun."""
+    w = rf"(?<![A-Za-z0-9-]){word}(?![A-Za-z0-9-]){not_followed_by}"
+    return rf"(?:{_LIST_BEFORE}{w}|{w}{_LIST_AFTER}|{w}{_TECH_NOUN_AFTER}|(?m:^\W*{w}\W*$))"
+
+
+AMBIGUOUS_TERMS = {
+    "go": re.compile(_ambiguous_term_re("Go", r"(?!\s+(?:to|the|above|beyond|further|live|for)\b)")),
+    "rest": re.compile(
+        r"(?<![A-Za-z0-9])(?:REST(?![A-Za-z0-9])|(?i:restful\b|rest\s+(?:apis?|services?|endpoints?)\b))"
+    ),
+    "express": re.compile(rf"(?i:\bexpress\.?js\b)|(?<!American ){_ambiguous_term_re('Express')}"),
+    "shell": re.compile(rf"(?i:\bshell[\s-]+script)|(?i:\b(?:bash|unix|linux)\W+(?:and\s+)?shell\b)|{_ambiguous_term_re('[Ss]hell')}"),
+}
+
+
+def _mentions_term(term: str, text: str) -> bool:
+    """Whole-word, case-insensitive search that ignores everyday uses of ambiguous words."""
+    low = term.strip().lower()
+    if low in AMBIGUOUS_TERMS:
+        return bool(AMBIGUOUS_TERMS[low].search(text))
+    return bool(re.search(r"(?<![a-z0-9])" + re.escape(low) + r"(?![a-z0-9])", text.lower()))
+
+
 def _extract_recruiter_email(text: str) -> str:
     """Return the most likely HR/recruiter email found inside a job description."""
     matches = RECRUITER_EMAIL_RE.findall(text or "")
@@ -125,11 +156,11 @@ def _extract_google_form_url(text: str) -> str:
 
 def _compute_ats_match(cv: dict[str, Any], job_description: str) -> dict[str, Any]:
     """Compute a transparent, honest ATS keyword match score between CV and JD."""
-    jd_low = (job_description or "").lower()
-    cv_blob = " ".join([
+    jd_text = job_description or ""
+    cv_text = " \n".join([
         str(cv.get("title", "")),
         str(cv.get("summary", "")),
-        " ".join(str(s) for s in cv.get("skills", [])),
+        ", ".join(["", *(str(s) for s in cv.get("skills", [])), ""]),
         " ".join(
             " ".join([str(e.get("role", "")), " ".join(str(b) for b in e.get("bullets", []))])
             for e in cv.get("experience", [])
@@ -138,13 +169,14 @@ def _compute_ats_match(cv: dict[str, Any], job_description: str) -> dict[str, An
             " ".join([str(p.get("name", "")), str(p.get("tech", "")), " ".join(str(b) for b in p.get("bullets", []))])
             for p in cv.get("projects", [])
         ),
-    ]).lower()
+    ])
+    cv_blob = cv_text.lower()
 
     # Check known tech/skill terms appearing in the JD
     jd_terms: list[str] = []
     seen: set[str] = set()
     for term in TECH_TERMS:
-        if re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", jd_low) and term not in seen:
+        if term not in seen and _mentions_term(term, jd_text):
             seen.add(term)
             jd_terms.append(term)
 
@@ -152,18 +184,15 @@ def _compute_ats_match(cv: dict[str, Any], job_description: str) -> dict[str, An
     for skill in cv.get("skills", []):
         s_clean = str(skill).strip()
         s_low = s_clean.lower()
-        if s_low and s_low not in seen and re.search(r"(?<![a-z0-9])" + re.escape(s_low) + r"(?![a-z0-9])", jd_low):
+        if s_low and s_low not in seen and _mentions_term(s_low, jd_text):
             seen.add(s_low)
             jd_terms.append(s_clean)
 
     if not jd_terms:
-        jd_tokens = sorted(_extract_tokens(job_description))[:15]
-        matched = [t for t in jd_tokens if t in cv_blob]
-        missing = [t for t in jd_tokens if t not in cv_blob][:8]
-        score = int(round((len(matched) / len(jd_tokens)) * 100)) if jd_tokens else 0
-        return {"score": score, "matched": matched, "missing": missing}
+        # Scoring ordinary words would be meaningless, so report that there is no score
+        return {"score": None, "matched": [], "missing": []}
 
-    matched = [t for t in jd_terms if re.search(r"(?<![a-z0-9])" + re.escape(t.lower()) + r"(?![a-z0-9])", cv_blob)]
+    matched = [t for t in jd_terms if _mentions_term(t, cv_text)]
     missing = [t for t in jd_terms if t not in matched]
     score = int(round((len(matched) / len(jd_terms)) * 100))
     return {"score": score, "matched": matched[:16], "missing": missing[:10]}
@@ -189,9 +218,50 @@ def _looks_like_role_title(text: str) -> bool:
     return bool(re.search(role_words, text or "", re.I))
 
 
+def _is_plausible_role(text: str) -> bool:
+    """A job title, as opposed to a headline like 'Ready to start your DevOps journey?'."""
+    return (
+        _looks_like_role_title(text)
+        and len(text.split()) <= 9
+        and not re.search(r"[?!]", text)
+        and not re.search(r"\b(?:you|your|we|our|us|are|is|join|start|ready|looking|hiring|apply)\b", text, re.I)
+    )
+
+
+def _strip_symbols(line: str) -> str:
+    """Drop emoji and other decoration around a line."""
+    return re.sub(r"[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+", " ", line).strip()
+
+
+# A full stop only belongs to a name when a letter follows it ("Node.js"), not at a sentence end
+CAPITALISED_NAME = r"[A-Z](?:[A-Za-z0-9&'’\-]|\.(?=\w))*(?:[ ]+(?:[A-Z](?:[A-Za-z0-9&'’\-]|\.(?=\w))*|&|of|and(?=[ ]+[A-Z]))){0,4}"
+HIRING_SENTENCE_RE = re.compile(
+    r"(?i:\b(?:hiring|looking[ ]+for|seeking|searching[ ]+for|in[ ]+need[ ]+of|opening[ ]+for|position[ ]+of|role[ ]+of))"
+    r"[ ]*:?[ ]+(?i:(?:an?|our[ ]+next|the)[ ]+)?(?:[a-z][a-z\-]*,?[ ]+){0,4}"
+    r"(?P<role>[A-Z](?:[A-Za-z0-9/+#&\-]|\.(?=\w))*(?:[ ]+(?:[A-Z](?:[A-Za-z0-9/+#&\-]|\.(?=\w))*|&|of)){0,6})"
+    rf"(?:[ ]*\([^)\n]*\))?(?:[ ]+(?:at|@)[ ]+(?P<company>{CAPITALISED_NAME}))?"
+)
+SUBJECT_RE = re.compile(
+    r"\bsubject(?:[ ]+line)?\b[^\"“”\n]{0,25}[\"“”](?P<subject>[^\"“”\n]{3,150})[\"“”]", re.I
+)
+
+
+def _extract_requested_subject(job_description: str, name: str) -> str:
+    """Return the email subject the employer asked for, or '' if there is none we can fill in."""
+    m = SUBJECT_RE.search(job_description or "")
+    if not m:
+        return ""
+    subject = re.sub(
+        r"[\[<({]?\b(?:your|full|applicant|candidate)(?:[ ]+full)?[ ]+name\b[\]>)}]?",
+        lambda _m: name, m.group("subject"), flags=re.I,
+    ).strip(" .,")
+    # Other placeholders, such as [Position], cannot be filled in reliably
+    return "" if re.search(r"[\[\]<>{}]", subject) else subject
+
+
 def _extract_company_and_role(job_description: str) -> tuple[str, str]:
     """Extract job title and company name from a JD without guessing missing companies."""
-    lines = [ln.strip() for ln in job_description.splitlines() if ln.strip()]
+    lines = [ln for ln in (_strip_symbols(raw) for raw in job_description.splitlines()) if ln]
     company = ""
     role = ""
 
@@ -211,11 +281,11 @@ def _extract_company_and_role(job_description: str) -> tuple[str, str]:
             parts = [p.strip(" .,:-–—") for p in re.split(r"\s+(?:\||-|—|–)\s+", first) if p.strip()]
             meaningful = [p for p in parts if not _is_hiring_banner(p)]
             if len(meaningful) == 1:
-                if not role:
+                if not role and _is_plausible_role(meaningful[0]):
                     role = meaningful[0]
             elif len(meaningful) >= 2:
                 a, b = meaningful[0], meaningful[1]
-                if not role:
+                if not role and _is_plausible_role(a):
                     role = a
                 # Only treat second part as a company if it does NOT look like another role title
                 if not company and not _looks_like_role_title(b) and len(b) <= 50:
@@ -225,23 +295,30 @@ def _extract_company_and_role(job_description: str) -> tuple[str, str]:
             if m_at:
                 left_part = m_at.group(1).strip()
                 right_part = m_at.group(2).strip(" -|.,")
-                if not _is_hiring_banner(left_part) and not role:
+                if not role and _is_plausible_role(left_part):
                     role = left_part
                 if not company and not _looks_like_role_title(right_part):
                     company = right_part
-        elif not role and not _is_hiring_banner(first) and len(first) <= 75:
+        elif not role and len(first) <= 75 and _is_plausible_role(first):
             role = first
 
-    # 3. Body patterns for role (e.g. "We are looking for a skilled IT Support Engineer to join")
+    # 3. Hiring sentence, e.g. "We're hiring a DevOps Engineer (0-1 year) at Xavor Corporation"
+    for m in HIRING_SENTENCE_RE.finditer("\n".join(lines)):
+        candidate_role = m.group("role").strip(" .,-")
+        if not _is_plausible_role(candidate_role):
+            continue
+        if not role:
+            role = candidate_role
+        if not company and m.group("company") and not _looks_like_role_title(m.group("company")):
+            company = m.group("company").strip(" .,-")
+        break
+
+    # The subject line an employer asks for usually starts with the job title
     if not role:
-        m_body_role = re.search(
-            r"(?:looking|seeking|hiring)\s+(?:for\s+)?(?:a|an)\s+(?:[a-z]+\s+(?:and\s+[a-z]+\s+)?)?([A-Z][A-Za-z0-9/+&-]+(?:\s+[A-Z][A-Za-z0-9/+&-]+){0,4})\s+(?:to\s+join|who\s+|with\s+|for\s+)",
-            job_description,
-        )
-        if m_body_role:
-            candidate_role = m_body_role.group(1).strip()
-            if _looks_like_role_title(candidate_role):
-                role = candidate_role
+        for part in re.split(r"\s+[-–—|]\s+|:\s*", _extract_requested_subject(job_description, "")):
+            if _is_plausible_role(part.strip()):
+                role = part.strip()
+                break
 
     # 4. Strict body patterns for company (ONLY when clearly named — never guess!)
     if not company:
@@ -276,6 +353,54 @@ def _score_text(text: str, jd_tokens: set[str]) -> int:
     return len(overlap)
 
 
+def _display_name(name: str) -> str:
+    """CVs often shout the name; in an email 'JANE DOE' reads better as 'Jane Doe'."""
+    return name.title() if name.isupper() else name
+
+
+EMAIL_GREETING = "Dear Hiring Team,"
+
+
+def _format_email(paragraphs: list[str], cv: dict[str, Any]) -> str:
+    """Lay out an email: greeting, spaced paragraphs, sign-off and contact details."""
+    contact = " | ".join(p for p in (cv.get("phone"), cv.get("email")) if p)
+    links = [
+        str(l.get("url") or "") for l in cv.get("links", [])
+        if re.search(r"linkedin\.com/in/|github\.com/[^/]+/?$", str(l.get("url") or ""), re.I)
+    ]
+    signature = [_display_name(cv.get("name") or "Applicant"), contact, *links[:2]]
+    return "\n\n".join([
+        EMAIL_GREETING,
+        *paragraphs,
+        "Kind regards,\n" + "\n".join(line for line in signature if line),
+    ])
+
+
+GREETING_RE = re.compile(r"^(?:dear|hello|hi|greetings)\b[^,\n]{0,60}[,:]?$", re.I)
+SIGN_OFF_RE = re.compile(
+    r"^(?:(?:kind|best|warm|warmest)?\s*regards|sincerely|yours (?:sincerely|faithfully|truly)|best|respectfully)\b[ ,.]*(?:\n|$)",
+    re.I,
+)
+
+
+def _build_ai_email(gen_email: dict[str, Any], cv: dict[str, Any]) -> str:
+    """Assemble the AI's paragraphs. Returns '' when it wrote nothing usable."""
+    raw = gen_email.get("paragraphs")
+    if not isinstance(raw, list):
+        raw = re.split(r"\n\s*\n", str(gen_email.get("body") or ""))
+    paragraphs: list[str] = []
+    for item in raw:
+        text = str(item).strip()
+        if SIGN_OFF_RE.match(text):
+            break  # the app adds its own sign-off
+        text = re.sub(r"\s+", " ", text)
+        if text and not GREETING_RE.match(text):
+            paragraphs.append(text)
+    if not paragraphs:
+        return ""
+    return _format_email(paragraphs, cv)
+
+
 def _tailor_locally(
     profile: dict[str, Any],
     job_description: str,
@@ -284,7 +409,6 @@ def _tailor_locally(
 ) -> dict[str, Any]:
     """Deterministic fallback that ONLY reorders/selects real profile items."""
     company, role = _extract_company_and_role(job_description)
-    jd_lower = job_description.lower()
     jd_tokens = _extract_tokens(job_description)
 
     # Sort skills: exact JD substring matches first, then token overlap, preserving original order as tie-breaker
@@ -292,11 +416,11 @@ def _tailor_locally(
 
     def skill_matches_jd(skill: str) -> bool:
         s_low = skill.lower()
-        if re.search(r"(?<![a-z0-9])" + re.escape(s_low) + r"(?![a-z0-9])", jd_lower):
+        if _mentions_term(s_low, job_description):
             return True
         # Handle parenthetical skills like "Linux (Alpine and Ubuntu)" -> check base name "linux"
         base = re.sub(r"\s*\([^)]*\)\s*", "", s_low).strip()
-        if len(base) >= 2 and re.search(r"(?<![a-z0-9])" + re.escape(base) + r"(?![a-z0-9])", jd_lower):
+        if len(base) >= 2 and _mentions_term(base, job_description):
             return True
         return False
 
@@ -400,11 +524,11 @@ def _tailor_locally(
         ],
     }
 
-    name = cv["name"] or "Applicant"
+    name = _display_name(cv["name"]) or "Applicant"
     skill_phrase = (
         f"my hands-on experience with {', '.join(matched_skills[:4])}"
         if matched_skills
-        else "my background and technical experience"
+        else "my technical experience"
     )
     latest_exp = tailored_experience[0] if tailored_experience else None
     exp_line = (
@@ -413,7 +537,7 @@ def _tailor_locally(
         else ""
     )
     form_line = (
-        f"\n\nI have also noted the application form ({google_form_url}) and will complete it as well."
+        f" I have also noted the application form ({google_form_url}) and will complete it as well."
         if google_form_url.strip()
         else ""
     )
@@ -426,18 +550,15 @@ def _tailor_locally(
         opening = f"I am writing to apply for the {role} position."
         closing_target = "your team"
 
-    email_body = (
-        f"Hello Hiring Team,\n\n"
-        f"{opening} "
-        f"With {skill_phrase}, I believe my background aligns well with the requirements for this role."
-        f"{(' ' + exp_line) if exp_line else ''}\n\n"
-        f"I have attached my tailored CV for your review and would welcome the opportunity to discuss how I can contribute to {closing_target}."
-        f"{form_line}\n\n"
-        f"Thank you for your time and consideration.\n\n"
-        f"Best regards,\n"
-        f"{name}\n"
-        f"{cv['email']}"
-        f"{(' | ' + cv['phone']) if cv['phone'] else ''}"
+    email_body = _format_email(
+        [
+            f"{opening} With {skill_phrase}, I believe I would be a good fit for this role."
+            f"{(' ' + exp_line) if exp_line else ''}",
+            f"I have attached my CV and would welcome the opportunity to discuss how I can contribute to {closing_target}."
+            f"{form_line}",
+            "Thank you for your time and consideration.",
+        ],
+        cv,
     )
 
     return {
@@ -447,7 +568,7 @@ def _tailor_locally(
         "cv": cv,
         "email": {
             "to": hr_email.strip(),
-            "subject": f"Application for {role} - {name}",
+            "subject": _extract_requested_subject(job_description, name) or f"Application for {role} - {name}",
             "body": email_body,
         },
         "mode": "local",
@@ -478,7 +599,18 @@ def _build_llm_prompt(
         "4. Every item in cv.skills MUST be copied verbatim from profile.skills.\n"
         "5. Keep experience companies/roles/dates and education/certifications faithful to the profile.\n"
         "6. Keep the CV concise enough to fit cleanly on a single page.\n"
-        "7. Write a short, warm, professional application email (100-180 words).\n"
+        "7. Write the application email as a capable person would write to a busy recruiter:\n"
+        "   - Exactly 3 short paragraphs, 80-130 words in total, in plain and natural English.\n"
+        "   - Paragraph 1 (1-2 sentences): the role, the company if known, and the candidate's current "
+        "role or strongest qualification.\n"
+        "   - Paragraph 2 (2-3 sentences): the 2 or 3 facts from the PROFILE that matter most for this "
+        "job. Say what the candidate did, do not list every duty or tool.\n"
+        "   - Paragraph 3 (1-2 sentences): say the CV is attached and invite a conversation.\n"
+        "   - Do not use stock phrases such as 'I am writing to express', 'strong interest', 'I am "
+        "confident', 'solid background', 'proven track record', 'passionate', 'hands-on', 'aligns with' or "
+        "'my daily responsibilities include'.\n"
+        "   - Never claim experience the PROFILE does not show, and do not point out gaps.\n"
+        "   - Do not put the greeting, sign-off, name or contact details in the paragraphs. The app adds them.\n"
         "8. Return ONLY valid JSON matching the exact schema requested, with no markdown fences."
     )
 
@@ -530,7 +662,7 @@ def _build_llm_prompt(
                 },
                 "email": {
                     "subject": "string (concise professional subject line)",
-                    "body": "string (plain text professional email body with greeting and sign-off)",
+                    "paragraphs": ["string (one paragraph of the email)"],
                 },
             },
         },
@@ -554,6 +686,128 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
         raise
 
 
+def _match_entries(
+    generated: Any,
+    originals: list[dict[str, Any]],
+    key_fields: tuple[str, ...],
+) -> tuple[list[tuple[dict[str, Any], list[str]]], list[dict[str, Any]]]:
+    """Pair AI-written entries with the profile entries they came from.
+
+    Returns ([(original, bullets)], originals the AI left out). Entries that match
+    nothing in the profile are discarded. Two stints with the same employer and role
+    are told apart by their dates.
+    """
+    def key(entry: dict[str, Any]) -> tuple[str, ...]:
+        return tuple(str(entry.get(f) or "").strip().lower() for f in key_fields)
+
+    remaining = list(originals)
+    pairs: list[tuple[dict[str, Any], list[str]]] = []
+    for entry in generated if isinstance(generated, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        candidates = [o for o in remaining if key(o) == key(entry)]
+        if not candidates:
+            continue
+        dates = str(entry.get("dates") or "").strip().lower()
+        original = next(
+            (o for o in candidates if str(o.get("dates") or "").strip().lower() == dates),
+            candidates[0],
+        )
+        remaining = [o for o in remaining if o is not original]
+        raw_bullets = entry.get("bullets")
+        bullets = _clean_bullets(raw_bullets if isinstance(raw_bullets, list) else [])
+        pairs.append((original, bullets or _clean_bullets(original.get("bullets"))))
+    if not pairs:
+        return [(o, _clean_bullets(o.get("bullets"))) for o in originals], []
+    return pairs, remaining
+
+
+def _clean_bullets(bullets: Any) -> list[str]:
+    return [str(b).strip() for b in (bullets or []) if str(b).strip()]
+
+
+# Different spellings of the same thing, so that rewording is not reported as invention
+TERM_ALIASES = [
+    {"kubernetes", "k8s"}, {"postgresql", "postgres"}, {"node.js", "nodejs"}, {"go", "golang"},
+    {"ci/cd", "cicd"}, {"microsoft 365", "office 365", "m365"}, {"azure ad", "entra id"},
+    {"helpdesk", "service desk"}, {"bash", "shell"}, {"docker", "containerization"},
+]
+GENERIC_TERMS = {
+    "software", "hardware", "troubleshooting", "networking", "it support", "it infrastructure",
+    "qa", "ticketing",
+}
+NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def _flatten_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return " \n".join(_flatten_text(v) for v in value.values())
+    if isinstance(value, list):
+        return ", ".join(["", *(_flatten_text(v) for v in value), ""])
+    return str(value or "")
+
+
+def _numbers(text: str) -> set[str]:
+    return {n.replace(",", "") for n in NUMBER_RE.findall(text)}
+
+
+def _unsupported_claims(text: str, profile_text: str, allowed_numbers: set[str]) -> list[str]:
+    """Numbers and known tech terms in AI-written text that the profile never mentions."""
+    claims = sorted(_numbers(text) - allowed_numbers)
+    for term in TECH_TERMS:
+        if term in GENERIC_TERMS or not _mentions_term(term, text):
+            continue
+        spellings = next((group for group in TERM_ALIASES if term in group), {term})
+        if not any(_mentions_term(s, profile_text) for s in spellings):
+            claims.append(term)
+    return claims
+
+
+def _review_ai_wording(
+    result: dict[str, Any], profile: dict[str, Any], job_description: str
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Return (warnings, before/after changes) for everything the AI was free to reword."""
+    cv = result["cv"]
+    profile_text = _flatten_text(profile)
+    profile_numbers = _numbers(profile_text)
+    warnings: list[str] = []
+    changes: list[dict[str, str]] = []
+
+    def check(section: str, before: str, after: str) -> None:
+        if before == after:
+            return
+        changes.append({"section": section, "before": before, "after": after})
+        claims = _unsupported_claims(after, profile_text, profile_numbers)
+        if claims:
+            warnings.append(f"{section} mentions {', '.join(claims)}, which is not in your profile.")
+
+    old_title = str(profile.get("title") or "").strip()
+    check("Title", old_title, cv["title"])
+    if old_title and cv["title"].lower() != old_title.lower():
+        warnings.append(f'Your title was changed from "{old_title}" to "{cv["title"]}".')
+    check("Summary", str(profile.get("summary") or "").strip(), cv["summary"])
+
+    for entry, original in result["_sources"]:
+        label = " at ".join(p for p in (entry.get("role"), entry.get("company")) if p) or entry.get("name", "")
+        check(
+            label,
+            "\n".join(_clean_bullets(original.get("bullets"))),
+            "\n".join(entry["bullets"]),
+        )
+    for original in result["_omitted"]:
+        label = " at ".join(p for p in (original.get("role"), original.get("company")) if p) or original.get("name", "")
+        warnings.append(f"Left out of this CV: {label}.")
+
+    claims = _unsupported_claims(
+        f"{result['email']['subject']}\n{result['email']['body']}",
+        profile_text,
+        profile_numbers | _numbers(job_description),
+    )
+    if claims:
+        warnings.append(f"The email mentions {', '.join(claims)}, which is not in your profile.")
+    return warnings, changes
+
+
 def _sanitize_cv_against_profile(
     generated: dict[str, Any],
     profile: dict[str, Any],
@@ -561,7 +815,11 @@ def _sanitize_cv_against_profile(
     fallback_role: str,
     hr_email: str,
 ) -> dict[str, Any]:
-    """Enforce profile truthfulness after LLM generation."""
+    """Keep skills, employers, projects, dates and education exactly as in the profile.
+
+    Free text (title, summary, bullets, email) cannot be verified here; see
+    _review_ai_wording(), which flags suspicious additions for the user.
+    """
     gen_cv = generated.get("cv") or {}
     if not isinstance(gen_cv, dict):
         gen_cv = {}
@@ -582,79 +840,27 @@ def _sanitize_cv_against_profile(
     if not safe_skills:
         safe_skills = list(profile_skills_map.values())
 
-    # Strict experience verification by (company, role) pair
-    profile_exp_map: dict[tuple[str, str], dict[str, Any]] = {}
-    for exp in profile.get("experience", []):
-        key = (str(exp.get("company", "")).strip().lower(), str(exp.get("role", "")).strip().lower())
-        profile_exp_map[key] = exp
-
-    safe_experience: list[dict[str, Any]] = []
-    seen_exp: set[tuple[str, str]] = set()
-    for exp in gen_cv.get("experience", []):
-        if not isinstance(exp, dict):
-            continue
-        key = (str(exp.get("company", "")).strip().lower(), str(exp.get("role", "")).strip().lower())
-        if key in profile_exp_map and key not in seen_exp:
-            orig = profile_exp_map[key]
-            bullets = [str(b).strip() for b in exp.get("bullets", []) if str(b).strip()]
-            if not bullets:
-                bullets = [str(b).strip() for b in orig.get("bullets", []) if str(b).strip()]
-            safe_experience.append({
-                "role": str(orig.get("role", "")).strip(),
-                "company": str(orig.get("company", "")).strip(),
-                "location": str(orig.get("location", "")).strip(),
-                "dates": str(orig.get("dates", "")).strip(),
-                "bullets": bullets,
-            })
-            seen_exp.add(key)
-    if not safe_experience:
-        safe_experience = [
-            {
-                "role": str(exp.get("role", "")).strip(),
-                "company": str(exp.get("company", "")).strip(),
-                "location": str(exp.get("location", "")).strip(),
-                "dates": str(exp.get("dates", "")).strip(),
-                "bullets": [str(b).strip() for b in exp.get("bullets", []) if str(b).strip()],
-            }
-            for exp in profile.get("experience", [])
-        ]
-
-    # Strict projects verification by project name
-    profile_proj_map: dict[str, dict[str, Any]] = {
-        str(p.get("name", "")).strip().lower(): p
-        for p in profile.get("projects", [])
-        if str(p.get("name", "")).strip()
-    }
-    safe_projects: list[dict[str, Any]] = []
-    seen_proj: set[str] = set()
-    for proj in gen_cv.get("projects", []):
-        if not isinstance(proj, dict):
-            continue
-        key = str(proj.get("name", "")).strip().lower()
-        if key in profile_proj_map and key not in seen_proj:
-            orig = profile_proj_map[key]
-            bullets = [str(b).strip() for b in proj.get("bullets", []) if str(b).strip()]
-            if not bullets:
-                bullets = [str(b).strip() for b in orig.get("bullets", []) if str(b).strip()]
-            safe_projects.append({
-                "name": str(orig.get("name", "")).strip(),
-                "tech": str(orig.get("tech", "")).strip(),
-                "dates": str(orig.get("dates", "")).strip(),
-                "link": str(orig.get("link", "")).strip(),
-                "bullets": bullets,
-            })
-            seen_proj.add(key)
-    if not safe_projects and profile.get("projects"):
-        safe_projects = [
-            {
-                "name": str(p.get("name", "")).strip(),
-                "tech": str(p.get("tech", "")).strip(),
-                "dates": str(p.get("dates", "")).strip(),
-                "link": str(p.get("link", "")).strip(),
-                "bullets": [str(b).strip() for b in p.get("bullets", []) if str(b).strip()],
-            }
-            for p in profile.get("projects", [])
-        ]
+    # Employers, roles, dates and project names always come from the profile
+    exp_pairs, omitted_exp = _match_entries(
+        gen_cv.get("experience"), profile.get("experience") or [], ("company", "role")
+    )
+    proj_pairs, omitted_proj = _match_entries(
+        gen_cv.get("projects"), profile.get("projects") or [], ("name",)
+    )
+    safe_experience = [
+        {
+            **{f: str(orig.get(f) or "").strip() for f in ("role", "company", "location", "dates")},
+            "bullets": bullets,
+        }
+        for orig, bullets in exp_pairs
+    ]
+    safe_projects = [
+        {
+            **{f: str(orig.get(f) or "").strip() for f in ("name", "tech", "dates", "link")},
+            "bullets": bullets,
+        }
+        for orig, bullets in proj_pairs
+    ]
 
     # Education & certifications always strictly mirror verified profile entries
     safe_education = [
@@ -707,10 +913,68 @@ def _sanitize_cv_against_profile(
         "cv": safe_cv,
         "email": {
             "to": hr_email.strip(),
-            "subject": str(gen_email.get("subject") or f"Application for {role} - {safe_cv['name']}").strip(),
-            "body": str(gen_email.get("body") or "").strip(),
+            "subject": str(gen_email.get("subject") or f"Application for {role} - {_display_name(safe_cv['name'])}").strip(),
+            "body": _build_ai_email(gen_email, safe_cv),
         },
+        # Internal: consumed by generate_application() and not sent to the browser
+        "_sources": [
+            *zip(safe_experience, (orig for orig, _ in exp_pairs)),
+            *zip(safe_projects, (orig for orig, _ in proj_pairs)),
+        ],
+        "_omitted": [*omitted_exp, *omitted_proj],
     }
+
+
+def describe_ai_error(exc: Exception) -> str:
+    """Explain an AI failure without exposing URLs, headers or response bodies."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code in (400, 401, 403):
+            return f"the provider rejected the request (HTTP {code}). Check the API key and model in backend/.env."
+        if code == 404:
+            return "the configured model was not found (HTTP 404). Check the model name in backend/.env."
+        if code == 429:
+            return "the rate limit or quota was reached (HTTP 429). Try again later."
+        if code == 503:
+            return "the AI service is overloaded right now (HTTP 503). Try again in a minute."
+        return f"the provider returned an error (HTTP {code})."
+    if isinstance(exc, httpx.TimeoutException):
+        return "the provider took too long to respond."
+    if isinstance(exc, httpx.HTTPError):
+        return "the provider could not be reached. Check your internet connection."
+    return "the provider returned an unexpected response."
+
+
+RETRY_DELAYS = (1.0, 3.0)  # seconds to wait before the second and third attempt
+
+
+async def _with_retries(attempt: Any) -> dict[str, Any]:
+    """Retry brief provider problems: overloaded servers and malformed replies."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return await attempt()
+        except httpx.HTTPStatusError as exc:
+            if delay is None or exc.response.status_code < 500:
+                raise
+        except (ValueError, KeyError, IndexError, TypeError):
+            if delay is None:
+                raise
+        await asyncio.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def _gemini_schema(example: Any) -> dict[str, Any]:
+    """Turn the example structure used in our prompts into a schema Gemini must follow."""
+    if isinstance(example, dict):
+        return {
+            "type": "OBJECT",
+            "properties": {key: _gemini_schema(value) for key, value in example.items()},
+            "required": list(example),
+            "propertyOrdering": list(example),
+        }
+    if isinstance(example, list):
+        return {"type": "ARRAY", "items": _gemini_schema(example[0])}
+    return {"type": "STRING"}
 
 
 async def _call_gemini(system_prompt: str, user_prompt: str, model: str) -> dict[str, Any]:
@@ -722,14 +986,20 @@ async def _call_gemini(system_prompt: str, user_prompt: str, model: str) -> dict
         "generationConfig": {
             "temperature": 0.25,
             "responseMimeType": "application/json",
+            "responseSchema": _gemini_schema(json.loads(user_prompt)["required_json_schema"]),
         },
     }
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(url, params={"key": api_key}, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-    text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return _extract_json_object(text)
+    async def attempt() -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        # Thinking models may put their reasoning in separate parts; only the answer is wanted
+        parts = data["candidates"][0]["content"]["parts"]
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        return _extract_json_object(text)
+
+    return await _with_retries(attempt)
 
 
 async def _call_openai(system_prompt: str, user_prompt: str, model: str) -> dict[str, Any]:
@@ -745,12 +1015,15 @@ async def _call_openai(system_prompt: str, user_prompt: str, model: str) -> dict
         ],
     }
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(url, headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-    text = data["choices"][0]["message"]["content"]
-    return _extract_json_object(text)
+    async def attempt() -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        text = data["choices"][0]["message"]["content"]
+        return _extract_json_object(text)
+
+    return await _with_retries(attempt)
 
 
 async def generate_application(
@@ -786,13 +1059,26 @@ async def generate_application(
         sanitized = _sanitize_cv_against_profile(
             raw, profile, fallback_company, fallback_role, detected_email
         )
+        if not sanitized["email"]["body"]:
+            local = _tailor_locally(profile, job_description, detected_email, detected_form)
+            sanitized["email"]["body"] = local["email"]["body"]
+        requested_subject = _extract_requested_subject(
+            job_description, _display_name(sanitized["cv"]["name"])
+        )
+        if requested_subject:
+            sanitized["email"]["subject"] = requested_subject
+        sanitized["warnings"], sanitized["changes"] = _review_ai_wording(
+            sanitized, profile, job_description
+        )
+        del sanitized["_sources"], sanitized["_omitted"]
         sanitized["mode"] = status["provider"]
         sanitized["detected_hr_email"] = detected_email
         sanitized["detected_google_form_url"] = detected_form
         sanitized["ats"] = _compute_ats_match(sanitized["cv"], job_description)
         sanitized["notice"] = (
-            f"Tailored with {status['provider'].title()} ({status['model']}) and verified "
-            "against your profile so no skills or entries were invented."
+            f"Tailored with {status['provider'].title()} ({status['model']}). Skills, employers and "
+            "dates come from your profile. The title, summary, bullets and email were written by "
+            "AI, so read them before sending."
         )
         return sanitized
     except Exception as exc:
@@ -801,7 +1087,7 @@ async def generate_application(
         fallback["detected_google_form_url"] = detected_form
         fallback["ats"] = _compute_ats_match(fallback["cv"], job_description)
         fallback["notice"] = (
-            f"AI call ({status['provider']}) failed ({exc.__class__.__name__}: {exc}). "
+            f"AI tailoring failed: {describe_ai_error(exc)} "
             "Fell back to local keyword tailoring using only your profile data."
         )
         return fallback
