@@ -1,0 +1,21 @@
+# Files Docker must never copy into an image.
+
+# Secrets
+**/.env
+**/.env.*
+
+# Personal data and generated CVs
+data/
+outputs/
+
+# Installed packages, caches and build output
+**/.venv/
+**/node_modules/
+**/__pycache__/
+**/.pytest_cache/
+frontend/dist/
+
+# Not needed to run the app
+.git/
+.vscode/
+backend/tests/

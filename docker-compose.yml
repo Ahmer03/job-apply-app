@@ -1,0 +1,32 @@
+# Runs the whole app:  docker compose up --build
+# Then open http://localhost:5173
+
+services:
+  # FastAPI back end
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: applycraft-backend
+    ports:
+      # 127.0.0.1 = reachable only from this computer (the app has no login yet)
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - backend/.env
+    environment:
+      TZ: Asia/Karachi
+    volumes:
+      # Keep the data on this computer, so it survives when the container is removed
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+
+  # React front end, served by Nginx
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: applycraft-frontend
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - backend
