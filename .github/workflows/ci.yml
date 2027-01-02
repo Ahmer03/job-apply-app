@@ -1,4 +1,5 @@
 # Tests and builds the project on every push to main and on every pull request.
+# Pushes to main also publish the Docker images to GitHub's registry (GHCR).
 name: CI
 
 on:
@@ -77,15 +78,24 @@ jobs:
     timeout-minutes: 15
     # Build the images only if both jobs above passed.
     needs: [backend-tests, frontend-build]
+    # Only this job may publish images.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # Image names must be lowercase.
+      REGISTRY: ghcr.io/ahmer03
+      # Links the images to this repository on GitHub.
+      SOURCE_LABEL: org.opencontainers.image.source=https://github.com/${{ github.repository }}
     steps:
       - name: Get the code
         uses: actions/checkout@v7
 
       - name: Build backend image
-        run: docker build -t applycraft-backend .
+        run: docker build --label "$SOURCE_LABEL" -t applycraft-backend .
 
       - name: Build frontend image
-        run: docker build -f frontend/Dockerfile -t applycraft-frontend .
+        run: docker build --label "$SOURCE_LABEL" -f frontend/Dockerfile -t applycraft-frontend .
 
       # Start the backend and wait until its health check answers.
       - name: Check that the backend starts
@@ -97,3 +107,18 @@ jobs:
       - name: Show backend logs if something failed
         if: failure()
         run: docker logs backend
+
+      # Runs only for main, and only if every step above passed.
+      # GITHUB_TOKEN is created by GitHub for each run, so there is no secret to add.
+      - name: Publish images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for name in applycraft-backend applycraft-frontend; do
+            for tag in "$GITHUB_SHA" latest; do
+              docker tag "$name" "$REGISTRY/$name:$tag"
+              docker push "$REGISTRY/$name:$tag"
+            done
+          done
