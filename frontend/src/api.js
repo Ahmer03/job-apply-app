@@ -1,4 +1,6 @@
-const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+// Empty means "the same address as the page". Vite (npm run dev) and Nginx (Docker)
+// both pass /api requests on to the back end.
+const API_BASE = import.meta.env.VITE_API_URL || ''
 
 // FastAPI sends `detail` as a string, or as a list of field errors for invalid input
 async function errorFromResponse(res, fallback) {

@@ -97,16 +97,26 @@ jobs:
       - name: Build frontend image
         run: docker build --label "$SOURCE_LABEL" -f frontend/Dockerfile -t applycraft-frontend .
 
-      # Start the backend and wait until its health check answers.
-      - name: Check that the backend starts
+      # Start the whole app and check it the way a visitor would see it.
+      # This login exists only for the few seconds of the test.
+      - name: Check that the app starts and needs a login
+        env:
+          APP_USER: ci
+          APP_PASSWORD: only-for-this-test
         run: |
-          docker run -d --name backend -p 8000:8000 applycraft-backend
-          curl --fail --silent --show-error --retry 15 --retry-delay 2 \
-            --retry-all-errors http://127.0.0.1:8000/api/health
+          docker compose up -d --no-build --wait --wait-timeout 90
+          url=http://127.0.0.1:5173/api/health
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' "$url")
+          echo "Without a login: $status"
+          test "$status" = 401
+          curl --fail --silent --show-error --user "$APP_USER:$APP_PASSWORD" "$url"
 
-      - name: Show backend logs if something failed
+      - name: Show container logs if something failed
         if: failure()
-        run: docker logs backend
+        env:
+          APP_USER: ci
+          APP_PASSWORD: only-for-this-test
+        run: docker compose logs
 
       # Runs only for main, and only if every step above passed.
       # GITHUB_TOKEN is created by GitHub for each run, so there is no secret to add.

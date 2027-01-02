@@ -86,6 +86,18 @@ Then open **http://localhost:5173** in your browser.
 - Interactive API docs: **http://127.0.0.1:8000/docs**
 - Health check: **http://127.0.0.1:8000/api/health**
 
+## Running with Docker
+
+1. Copy `.env.example` to `.env` and choose a username and a password of at least 12 characters.
+2. Optional: set up `backend/.env` as described above for AI and email.
+3. Start the app from the project root:
+
+```powershell
+docker compose up --build
+```
+
+Then open **http://localhost:5173** and log in. Nginx checks the login, serves the React app and passes `/api` requests to the FastAPI container, which is not reachable from outside. Your `data/` and `outputs/` folders stay on your computer.
+
 ## Running the Tests
 
 ```powershell

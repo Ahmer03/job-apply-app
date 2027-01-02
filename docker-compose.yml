@@ -1,18 +1,17 @@
 # Runs the whole app:  docker compose up --build
-# Then open http://localhost:5173
+# Then open http://localhost:5173 and log in with the details from .env
 
 services:
-  # FastAPI back end
+  # FastAPI back end. It has no "ports", so only the frontend container can reach it.
   backend:
     build:
       context: .
       dockerfile: Dockerfile
     image: applycraft-backend
-    ports:
-      # 127.0.0.1 = reachable only from this computer (the app has no login yet)
-      - "127.0.0.1:8000:8000"
     env_file:
-      - backend/.env
+      # Optional: without it the app runs without AI or email
+      - path: backend/.env
+        required: false
     environment:
       TZ: Asia/Karachi
     volumes:
@@ -20,13 +19,17 @@ services:
       - ./data:/app/data
       - ./outputs:/app/outputs
 
-  # React front end, served by Nginx
+  # Nginx: checks the login, serves the React app and passes /api to the backend
   frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
     image: applycraft-frontend
+    environment:
+      APP_USER: ${APP_USER:?Copy .env.example to .env and set APP_USER}
+      APP_PASSWORD: ${APP_PASSWORD:?Copy .env.example to .env and set APP_PASSWORD}
     ports:
+      # 127.0.0.1 = reachable only from this computer
       - "127.0.0.1:5173:80"
     depends_on:
       - backend
