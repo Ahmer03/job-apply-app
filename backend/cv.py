@@ -65,6 +65,12 @@ UNICODE_FONT_FILES = [
         _LINUX_FONTS / "liberation/LiberationSans-Bold.ttf",
         _LINUX_FONTS / "liberation/LiberationSans-Italic.ttf",
     ),
+    # Has the Urdu letters DejaVu lacks. Its italic file does not, so reuse the regular one.
+    (
+        _LINUX_FONTS / "freefont/FreeSerif.ttf",
+        _LINUX_FONTS / "freefont/FreeSerifBold.ttf",
+        _LINUX_FONTS / "freefont/FreeSerif.ttf",
+    ),
 ]
 
 # ReportLab page frames pad their content by this much on each side
